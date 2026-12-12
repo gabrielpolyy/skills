@@ -40,7 +40,7 @@ Load the `workflow-authoring` skill, then call the Workflow tool with an inline 
 - One `agent()` call per work unit in the main phase (exactly N with an explicit `N`), all with `model: 'opus'` (Claude Opus 5.5). Never omit the model: the agents must not inherit the session model.
 - Set `meta.phases[].model: 'opus'` for that phase.
 - Use `parallel()` for the units; they are independent.
-- Use `isolation: 'worktree'` only when agents edit the same files in parallel. When one agent owns one file set, keep them in the main tree.
+- Set `overlap: true` on every unit that edits a file shared with another writer. Run each such unit in its own worktree. Keep independent units in the main tree.
 - Give each agent its unit, the file list, the tests to run, and a schema that returns `{ files: string[], summary: string, tests: string }`.
 - Give agents only fast, focused tests. The agents run at the same time, so a heavy suite (one that loads a model, builds an app or needs much memory) runs one time, by you, in Step 3.
 - `log()` what each agent returned.
@@ -59,16 +59,20 @@ const SCHEMA = { type: 'object', properties: {
   summary: { type: 'string' }, tests: { type: 'string' } },
   required: ['files', 'summary', 'tests'] }
 const results = await parallel(UNITS.map((u, i) => () =>
-  agent(u.prompt, { label: `work:${i + 1}`, phase: 'Work', model: 'opus', schema: SCHEMA })))
+  agent(u.prompt, { label: `work:${i + 1}`, phase: 'Work', model: 'opus', schema: SCHEMA,
+    ...(u.overlap ? { isolation: 'worktree' } : {}) })))
 results.forEach((r, i) => log(`work:${i + 1} ${r ? r.summary : 'no result'}`))
-return results.filter(Boolean)
+return results
 ```
 
-Pass the units through `args` as a real JSON array, not a string.
+Pass an object such as `{"units":[{"prompt":"…","overlap":true},{"prompt":"…","overlap":true}]}` through `args`.
 
 ## Step 3: Integrate
 
-Read the results. If the units were independent parts, confirm they merge: run the project tests once. If the units were attempts, pick the best on test evidence and discard the others (revert their edits or drop their worktrees). Fix integration conflicts yourself.
+1. Match each result to its original unit by index. Check for missing results, failed tests, and partial edits, including worktrees.
+2. Recover incomplete units inline before proceeding. Report any blocked unit and mark the task incomplete.
+3. Integrate every independent change. For competing attempts, select the best result using test evidence. Apply the selected worktree edits to the main tree. Preserve unrelated work.
+4. Resolve conflicts and run the project tests once. Verify the final diff against all assignments. Remove only worktrees you created after accounting for their edits.
 
 ## Step 4: Astra review
 

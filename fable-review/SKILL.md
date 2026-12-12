@@ -53,7 +53,9 @@ honor that narrower request instead.
    the scope permit a cross-repo review; use separate calls if filters differ.
    For committed work, use `--range <base>..<head>` (one repo), resolving the
    merge base first for a PR. Do not review history merely because the working
-   tree is clean. Existing baseline snapshots can be passed with `--baseline`.
+   tree is clean. Use `--baseline` only for a safe, complete snapshot.
+   The helper rejects `--baseline` with `--paths`. For a filtered review, use
+   the baseline locally to isolate the task changes in a sanitized checkout.
 3. Triage every finding against the actual source, requirements and available
    evidence. Keep a task-local record of severity, location, impact and status:
    open, fixed (change plus validation), discarded (concrete counterevidence),
@@ -83,8 +85,8 @@ honor that narrower request instead.
    combine it with the delta report for the rest of the task. Never call omitted,
    unreviewed changes clean. Never stage the user's checkout as part of this
    materialization.
-   Staging keeps added binary/large/ignored files in the cumulative diff instead
-   of the helper's capped untracked-file path. Preserve added, deleted and
+   Staging avoids the untracked text limit. A binary omission still requires
+   separate evidence and verification. Preserve added, deleted and
    renamed files, and exclude unrelated local hunks. Run a delta
    review against that checkout so the helper supplies the full cumulative
    patch; do not merely reference committed hunks in a normal delta scope,

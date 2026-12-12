@@ -52,14 +52,14 @@ export const eventually = { AllActive: (s) => USERS.every((u) => s.state[u] === 
 export const deadlock = false;   // true: a state with no successor is an error
 ```
 
-- `init`: non-empty array of start states. Every state holds plain JSON values only; the checker rejects a `Set`, `Map`, `NaN` or class instance.
+- `init`: non-empty array of start states. Every state holds plain JSON values only; the checker rejects a `Set`, `Map`, `NaN`, `undefined`, sparse array, or class instance.
 - `actions`: name → function from a state to an array of next states (empty array = not enabled). The checker passes one deep clone per call, so mutating and returning `[s]` is fine for one successor. For 2 or more successors (for example inside `each`), build each from a copy: `{ ...s }` or `structuredClone(s)`. The checker rejects a changed input that has several successors.
-- `invariants`, `eventually`: name → predicate.
+- `invariants`, `eventually`: name → synchronous predicate. Return a boolean. Keep the state unchanged.
 
 ## Pitfalls
 
 - `eventually` checks goal reachability (AG EF), not guaranteed progress or fairness. A retry bound removes possible runs; it does not prove completion without that bound. Use a temporal model checker if the question requires guaranteed progress.
-- State explosion: cut constants before cutting actions. Runtime and memory depend on both states and transitions. The checker stops at 1,000,000 states (about 2.4 GB of memory); a second argument sets another limit.
+- State explosion: cut constants before cutting actions. Runtime and memory depend on both states and transitions. The checker stops at 1,000,000 states (about 2.4 GB of memory). The limit includes distinct initial states. Pass a positive integer as the second argument to change it.
 - Guards that return `false` instead of `[]` cause an error. Use the `each` helper or `|| []`.
 - Time-based rules (daily quota reset, expiry) become an explicit `Tick` action with a bounded clock.
 - Never "verify" the model by writing to a shared or production database. Verify against code and tests.

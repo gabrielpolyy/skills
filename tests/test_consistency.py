@@ -1,6 +1,9 @@
 """Validate discoverable skills and their local resources."""
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -8,6 +11,62 @@ REVIEW_SKILLS = ("sol-review", "astra-review", "fable-review")
 SKILLS = (*REVIEW_SKILLS, "app-store-release", "tla", "wf")
 
 class SkillFileTests(unittest.TestCase):
+    def test_release_checks_before_submission_and_staging(self):
+        skill = (ROOT / "app-store-release/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("2.3.12", skill)
+        self.assertIn("Set the release type to `MANUAL`", skill)
+        self.assertLess(skill.index("MANUAL"), skill.index("submit_for_review: true"))
+        self.assertIn("--untracked-files=all", skill)
+        self.assertNotIn("git add -A", skill)
+        self.assertIn("staged renames", skill)
+        self.assertIn("ignored build inputs", skill)
+        self.assertLess(skill.index("After the archive"), skill.index("xcodebuild -exportArchive"))
+
+    def test_release_tree_keeps_only_selected_files_and_preserves_index(self):
+        skill = (ROOT / "app-store-release/SKILL.md").read_text(encoding="utf-8")
+        function = skill.split("```bash")[1].split("```")[0]
+        with tempfile.TemporaryDirectory() as repo:
+            subprocess.run([shutil.which("bash") or "bash", "-ec", function + """
+git init -q
+echo base > tracked
+git add tracked
+git -c user.email=t@example.com -c user.name=Test commit -qm base
+mkdir notes
+echo dummy > notes/.env
+echo release > 'new file'
+echo unrelated > unrelated
+git add unrelated
+original=$(git write-tree)
+release_files=('new file')
+tree=$(release_tree)
+test "$(git ls-tree --name-only "$tree")" = 'new file
+tracked'
+test "$(git write-tree)" = "$original"
+release_files=(missing)
+if release_tree; then exit 1; fi
+"""], cwd=repo, check=True, capture_output=True)
+
+    def test_workflow_preserves_failed_units_and_isolates_overlapping_edits(self):
+        skill = (ROOT / "wf/SKILL.md").read_text(encoding="utf-8")
+        example = skill.split("```js")[1].split("```")[0].replace("export const", "const")
+        script = """
+import assert from 'node:assert/strict';
+const args = {units:[{prompt:'a', overlap:true}, {prompt:'b', overlap:true}, {prompt:'c'}]};
+const parallel = jobs => Promise.all(jobs.map(job => job()));
+const log = () => {};
+function agent(prompt, options) {
+  assert.equal(options.isolation, prompt === 'c' ? undefined : 'worktree');
+  return prompt === 'b' ? null : {files:[prompt], summary:prompt, tests:'ok'};
+}
+const result = await (async () => {
+""" + example + """
+})();
+assert.equal(result.length, 3);
+assert.equal(result[1], null);
+assert.equal(result[2].summary, 'c');
+"""
+        subprocess.run(["node", "--input-type=module", "-e", script], check=True)
+
     def test_expected_skills_are_discoverable(self):
         self.assertEqual(sorted(p.parent.name for p in ROOT.glob("*/SKILL.md")), sorted(SKILLS))
         for skill in SKILLS:

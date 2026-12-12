@@ -63,7 +63,7 @@ usage() {
   echo "  the scope argument is required; it tells the reviewer which changes to review." >&2
   echo "  --context-repo <repo> adds reference context only; repeat for multiple repositories." >&2
   echo "  --paths restricts the diff to those pathspecs (whitespace-separated, non-empty)." >&2
-  echo "  --baseline compares against the pre-task snapshot instead of HEAD." >&2
+  echo "  --baseline compares against the full pre-task snapshot. It excludes --paths." >&2
   echo "  --range reviews a committed range in one repo (empty ranges are skipped)." >&2
   echo "  --evidence <file> reviews supplied evidence only; excludes paths/baseline/range." >&2
   echo "  --audit reviews current source, including a clean tree; excludes evidence/baseline/range." >&2
@@ -106,6 +106,10 @@ while [ "$#" -gt 0 ]; do
     *) break ;;
   esac
 done
+if [ -n "$baseline" ] && [ "$have_paths" = 1 ]; then
+  echo "ERROR: --paths cannot filter a legacy --baseline snapshot. Use a sanitized checkout."
+  exit 2
+fi
 [ -n "$baseline" ] && [ -n "$range" ] && usage
 if [ "$audit" = 1 ] && { [ -n "$evidence" ] || [ -n "$baseline" ] || [ -n "$range" ]; }; then usage; fi
 if [ -n "$evidence" ] && { [ "$have_paths" = 1 ] || [ -n "$baseline" ] || [ -n "$range" ]; }; then usage; fi
@@ -195,11 +199,11 @@ excl_for() {
   return 0
 }
 # set_pathargs <repo> — real pathspec arguments for the git commands this script
-# runs itself in that repo: --paths when given, plus the baseline exclusion.
+# runs itself in that repo: --paths or the baseline exclusion.
 set_pathargs() {
   excl_for "$1"; pathargs=()
   if [ "$have_paths" = 1 ]; then
-    pathargs=(-- "${paths[@]}"); [ "${#excl[@]}" -gt 0 ] && pathargs+=("${excl[2]}")
+    pathargs=(-- "${paths[@]}")
   else
     pathargs=(${excl[@]+"${excl[@]}"})
   fi
@@ -251,6 +255,46 @@ for dir in "${repos[@]}"; do
   fi
 done
 
+# Fingerprint ALL uncommitted state across every repo (same material and layout
+# as a legacy pre-task snapshot): HEAD id, status, staged + unstaged tracked content
+# AND the full contents of untracked files, whatever their size. `git diff` /
+# `git diff --cached` are HEAD-independent (they diff against the empty tree
+# when there is no commit).
+hash_cmd() { if command -v shasum >/dev/null 2>&1; then shasum; else cksum; fi; }
+snapshot_material() {
+  for dir in "${repos[@]}"; do
+    excl_for "$dir"
+    printf '### repo: %s\n' "$dir"
+    printf '### head: %s\n' "$(git -C "$dir" rev-parse --verify -q HEAD 2>/dev/null || echo NONE)"
+    printf '### status\n'; git -C "$dir" status --porcelain ${excl[@]+"${excl[@]}"} || return 1
+    printf '### unstaged\n'; read_git -C "$dir" -c core.pager=cat diff $plain_diff ${excl[@]+"${excl[@]}"} || return 1          # worktree vs index
+    printf '### staged\n';   read_git -C "$dir" -c core.pager=cat diff $plain_diff --cached ${excl[@]+"${excl[@]}"} || return 1 # index vs HEAD/empty tree
+    git -C "$dir" ls-files --others --exclude-standard -z ${excl[@]+"${excl[@]}"} > "$scratch/snapshot-files" || return 1
+    while IFS= read -r -d '' f; do
+      printf '### untracked: %s\n' "$f"
+      if [ -L "$dir/$f" ]; then
+        printf '### symlink target\n'; readlink "$dir/$f" || return 1
+      elif [ ! -f "$dir/$f" ] || [ ! -r "$dir/$f" ]; then
+        printf '### non-readable entry metadata\n'; ls -ldn -- "$dir/$f" || return 1
+      else
+        cat -- "$dir/$f" || return 1
+      fi
+    done < "$scratch/snapshot-files"
+  done
+}
+snapshot() { snapshot_material | hash_cmd | awk '{print $1}'; }
+
+[ -n "$range" ] && echo "RANGE: $base_oid $head_oid"
+if [ "${REVIEW_DRY_RUN:-0}" != 1 ]; then
+  if [ "$audit" = 0 ] && [ -z "$evidence" ] && [ -z "$baseline" ] && [ "$any_dirty" = 0 ]; then
+    echo "NO_CHANGES"; exit 0
+  fi
+  before="$(snapshot)" || fatal "cannot fingerprint repositories"
+  if [ -n "$baseline" ] && [ "$before" = "$(hash_cmd < "$baseline" | awk '{print $1}')" ]; then
+    echo "NO_CHANGES"; exit 0
+  fi
+fi
+
 # Omitted content is explicit in the prompt AND the final wrapper output.
 # Bounds apply to untracked text per repository; oversized patches fail closed.
 embed_untracked() {
@@ -284,21 +328,32 @@ for dir in "${repos[@]}"; do
   if [ -n "$range" ]; then
     gather_block+="
 - Repo ${qd}: the delta is the committed range ${base_oid}..${head_oid}:
-    - git -C ${qd} diff ${base_oid} ${head_oid}${pathspec}
+    - git -C ${qd} diff ${plain_diff} ${base_oid} ${head_oid}${pathspec}
     - git -C ${qd} show ${head_oid}:<path>   to read a file as it is at the reviewed head (the working tree may differ)."
   elif repo_has_head "$dir"; then
     gather_block+="
 - Repo ${qd}:
-    - git -C ${qd} diff --cached${pathspec}    (staged changes)
-    - git -C ${qd} diff${pathspec}             (unstaged changes; keep both patches even when they cancel)
-    - git -C ${qd} status --short${pathspec}   then read any new/untracked files it lists — tracked diffs do NOT include them. Its paths are relative to this repo, so read each as ${qd}/<path>."
+    - git -C ${qd} diff ${plain_diff} --cached${pathspec}    (staged changes)
+    - git -C ${qd} diff ${plain_diff}${pathspec}             (unstaged changes; keep both patches even when they cancel)
+    - git -C ${qd} status --short --untracked-files=all${pathspec}   then read any new/untracked files it lists — tracked diffs do NOT include them. Its paths are relative to this repo, so read each as ${qd}/<path>."
   else
     gather_block+="
 - Repo ${qd} (NO commits yet — HEAD does not exist; do NOT run 'git diff HEAD' here):
-    - git -C ${qd} status --short${pathspec}   and read EVERY file it lists; they are all new this session. Its paths are relative to this repo, so read each as ${qd}/<path>.
-    - git -C ${qd} diff --cached${pathspec}    to see staged content."
+    - git -C ${qd} status --short --untracked-files=all${pathspec}   and read EVERY file it lists; they are all new this session. Its paths are relative to this repo, so read each as ${qd}/<path>.
+    - git -C ${qd} diff ${plain_diff} --cached${pathspec}    to see staged content."
   fi
 done
+
+embed_patch() {
+  local rec
+  read_git -C "$dir" -c core.pager=cat diff $plain_diff "$@" || return 1
+  read_git -C "$dir" diff $plain_diff --numstat --no-renames -z "$@" > "$scratch/patch-files" || return 1
+  while IFS= read -r -d '' rec; do
+    case "$rec" in
+      -*) printf 'OMITTED: %s (binary; not reviewed as text)\n' "${rec#*$tab*$tab}"; touch "$scratch/omitted" ;;
+    esac
+  done < "$scratch/patch-files"
+}
 
 # claude: the delta itself, embedded (no shell in the reviewer).
 embed_delta() {
@@ -322,9 +377,9 @@ embed_delta() {
   printf '### status\n'
   git -C "$dir" -c color.status=false status --short ${pathargs[@]+"${pathargs[@]}"} || return 1
   printf '### diff --cached (staged)\n'
-  read_git -C "$dir" -c core.pager=cat diff $plain_diff --cached ${pathargs[@]+"${pathargs[@]}"} || return 1
+  embed_patch --cached ${pathargs[@]+"${pathargs[@]}"} || return 1
   printf '### diff (unstaged)\n'
-  read_git -C "$dir" -c core.pager=cat diff $plain_diff ${pathargs[@]+"${pathargs[@]}"} || return 1
+  embed_patch ${pathargs[@]+"${pathargs[@]}"} || return 1
   git -C "$dir" ls-files --others --exclude-standard -z ${pathargs[@]+"${pathargs[@]}"} > "$scratch/untracked" || return 1
   while IFS= read -r -d '' f; do
     printf '### untracked file: %s\n' "$f"
@@ -518,10 +573,8 @@ recipe() {
   esac
 }
 
-[ -n "$range" ] && echo "RANGE: $base_oid $head_oid"
 if [ "${REVIEW_DRY_RUN:-0}" = "1" ]; then
-  # Dry-run previews the recipe and prompt for testing; it deliberately runs BEFORE
-  # the no-changes guard so the prompt is shown even in a clean tree.
+  # The preview also works in a clean tree.
   echo "DRY_RUN: would run (cwd=${repos[0]}; backend=${REVIEW_BACKEND}): $(recipe) <<<\"<prompt below>\""
   echo "----- repos -----"
   printf '%s\n' "${repos[@]}"
@@ -529,45 +582,6 @@ if [ "${REVIEW_DRY_RUN:-0}" = "1" ]; then
   echo "----- prompt -----"
   printf '%s\n' "$prompt"
   exit 0
-fi
-
-# Fingerprint ALL uncommitted state across every repo (same material and layout
-# as a legacy pre-task snapshot): HEAD id, status, staged + unstaged tracked content
-# AND the full contents of untracked files, whatever their size. `git diff` /
-# `git diff --cached` are HEAD-independent (they diff against the empty tree
-# when there is no commit).
-hash_cmd() { if command -v shasum >/dev/null 2>&1; then shasum; else cksum; fi; }
-snapshot_material() {
-  for dir in "${repos[@]}"; do
-    excl_for "$dir"
-    printf '### repo: %s\n' "$dir"
-    printf '### head: %s\n' "$(git -C "$dir" rev-parse --verify -q HEAD 2>/dev/null || echo NONE)"
-    printf '### status\n'; git -C "$dir" status --porcelain ${excl[@]+"${excl[@]}"} || return 1
-    printf '### unstaged\n'; read_git -C "$dir" -c core.pager=cat diff $plain_diff ${excl[@]+"${excl[@]}"} || return 1          # worktree vs index
-    printf '### staged\n';   read_git -C "$dir" -c core.pager=cat diff $plain_diff --cached ${excl[@]+"${excl[@]}"} || return 1 # index vs HEAD/empty tree
-    git -C "$dir" ls-files --others --exclude-standard -z ${excl[@]+"${excl[@]}"} > "$scratch/snapshot-files" || return 1
-    while IFS= read -r -d '' f; do
-      printf '### untracked: %s\n' "$f"
-      if [ -L "$dir/$f" ]; then
-        printf '### symlink target\n'; readlink "$dir/$f" || return 1
-      elif [ ! -f "$dir/$f" ] || [ ! -r "$dir/$f" ]; then
-        printf '### non-readable entry metadata\n'; ls -ldn -- "$dir/$f" || return 1
-      else
-        cat -- "$dir/$f" || return 1
-      fi
-    done < "$scratch/snapshot-files"
-  done
-}
-snapshot() { snapshot_material | hash_cmd | awk '{print $1}'; }
-
-# A baseline compares the whole captured state, including canceled index edits.
-if [ "${REVIEW_DRY_RUN:-0}" != 1 ] && [ "$audit" = 0 ] && [ -z "$evidence" ]; then
-  if [ -n "$baseline" ]; then
-    current_snapshot="$(snapshot)" || fatal "cannot fingerprint baseline comparison"
-    if [ "$current_snapshot" = "$(hash_cmd < "$baseline" | awk '{print $1}')" ]; then echo "NO_CHANGES"; exit 0; fi
-  elif [ "$any_dirty" = 0 ]; then
-    echo "NO_CHANGES"; exit 0
-  fi
 fi
 
 # If THIS script is killed (e.g. the caller's timeout fires), take the reviewer
@@ -591,7 +605,6 @@ out="$(mktemp)"; log="$(mktemp)"
 # requires one); the prompt drives all repos by absolute path.
 cd "${repos[0]}" || { echo "ERROR: cannot cd to ${repos[0]}"; exit 1; }
 
-before="$(snapshot)" || fatal "cannot fingerprint repositories"
 set -m 2>/dev/null
 case "$REVIEW_BACKEND" in
   codex)

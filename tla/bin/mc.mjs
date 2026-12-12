@@ -8,16 +8,33 @@ import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 
 function die(msg) { console.error(`ERROR ${msg}`); process.exit(2); }
+process.on('uncaughtException', (error) => die(error?.stack ?? error));
 
 if (!process.argv[2]) die('usage: mc.mjs Spec.mjs [maxStates]');
 // 388k states of a real spec used 0.9 GB, so the default stays inside Node's heap.
 const maxStates = Number(process.argv[3] ?? 1e6);
-if (!(maxStates > 0)) die('maxStates must be a positive number');
-const spec = await import(pathToFileURL(resolve(process.argv[2])).href);
+if (!Number.isSafeInteger(maxStates) || maxStates < 1) die('maxStates must be a positive integer');
+const specPath = resolve(process.argv[2]);
+const spec = await import(pathToFileURL(specPath).href).catch(error => {
+  if (error instanceof SyntaxError) {
+    die(`${specPath}: ${error.stack ?? error}\nUse node --check only for parse errors. It cannot check exports or runtime code.`);
+  }
+  throw error;
+});
 if (!Array.isArray(spec.init) || spec.init.length === 0) die('init must be a non-empty array');
-if (!spec.actions || typeof spec.actions !== 'object') die('actions must be an object of functions');
-const invariants = Object.entries(spec.invariants ?? {});
-const goals = Object.entries(spec.eventually ?? {});
+function functions(name) {
+  const value = spec[name];
+  if (value === undefined && name !== 'actions') return [];
+  if (!value || ![Object.prototype, null].includes(Object.getPrototypeOf(value))
+      || Object.values(value).some(fn => typeof fn !== 'function')) {
+    die(`${name} must be an object of functions`);
+  }
+  return Object.entries(value);
+}
+const actions = functions('actions');
+const invariants = functions('invariants');
+const goals = functions('eventually');
+if ('deadlock' in spec && typeof spec.deadlock !== 'boolean') die('deadlock must be a boolean');
 if (invariants.length === 0 && goals.length === 0 && !spec.deadlock) {
   die('spec checks nothing: export invariants, eventually, or deadlock = true');
 }
@@ -27,10 +44,10 @@ if (invariants.length === 0 && goals.length === 0 && !spec.deadlock) {
 function normal(v) {
   if (v === null || typeof v === 'string' || typeof v === 'boolean') return v;
   if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (Array.isArray(v)) return v.map((x) => normal(x));
+  if (Array.isArray(v)) return Array.from(v, normal);
   const proto = typeof v === 'object' ? Object.getPrototypeOf(v) : undefined;
   if (proto === Object.prototype || proto === null) {
-    return Object.fromEntries(Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => [k, normal(v[k])]));
+    return Object.fromEntries(Object.keys(v).sort().map((k) => [k, normal(v[k])]));
   }
   throw new Error(`a state holds a value that is not plain JSON: ${typeof v === 'object' ? Object.prototype.toString.call(v) : String(v)}`);
 }
@@ -42,7 +59,19 @@ const seen = new Map(); // key -> { state, parent, action }
 const queue = [];
 const predecessors = new Map();
 
-for (const s of spec.init) { const k = key(s, 'init'); if (!seen.has(k)) { seen.set(k, { state: s, parent: null, action: 'Init' }); queue.push(k); } }
+function enqueue(k, state, parent, action) {
+  if (seen.has(k)) return;
+  if (seen.size >= maxStates) die(`state limit ${maxStates} reached; cut the constants, or pass a higher limit as the second argument`);
+  seen.set(k, { state, parent, action });
+  queue.push(k);
+}
+for (const s of spec.init) enqueue(key(s, 'init'), s, null, 'Init');
+
+function check(name, predicate, state) {
+  const result = predicate(state);
+  if (typeof result !== 'boolean') die(`predicate ${name} must return a boolean`);
+  return result;
+}
 
 function trace(k) {
   const out = [];
@@ -54,9 +83,9 @@ function fail(msg, k) { console.log(`FAIL ${msg}\n${trace(k)}\n${seen.size} stat
 for (let i = 0; i < queue.length; i++) {
   const k = queue[i];
   const { state } = seen.get(k);
-  for (const [name, inv] of invariants) if (!inv(state)) fail(`invariant ${name}`, k);
+  for (const [name, inv] of invariants) if (!check(name, inv, state)) fail(`invariant ${name}`, k);
   const next = new Set();
-  for (const [name, act] of Object.entries(spec.actions)) {
+  for (const [name, act] of actions) {
     const input = structuredClone(state);
     const result = act(input);
     if (result != null && !Array.isArray(result)) {
@@ -73,17 +102,14 @@ for (let i = 0; i < queue.length; i++) {
       const k2 = key(s2, `action ${name}`); next.add(k2);
       if (!predecessors.has(k2)) predecessors.set(k2, new Set());
       predecessors.get(k2).add(k);
-      if (!seen.has(k2)) {
-        if (seen.size >= maxStates) die(`state limit ${maxStates} reached; cut the constants, or pass a higher limit as the second argument`);
-        seen.set(k2, { state: s2, parent: k, action: name }); queue.push(k2);
-      }
+      enqueue(k2, s2, k, name);
     }
   }
   if (spec.deadlock && next.size === 0) fail('deadlock', k);
 }
 
 for (const [name, goal] of goals) {
-  const canReach = new Set([...seen].filter(([, n]) => goal(n.state)).map(([k]) => k));
+  const canReach = new Set([...seen].filter(([, n]) => check(name, goal, n.state)).map(([k]) => k));
   const pending = [...canReach];
   for (let i = 0; i < pending.length; i++) {
     for (const k of predecessors.get(pending[i]) ?? []) {
@@ -92,4 +118,4 @@ for (const [name, goal] of goals) {
   }
   for (const k of seen.keys()) if (!canReach.has(k)) fail(`eventually ${name} (goal unreachable from this state)`, k);
 }
-console.log(`PASS ${seen.size} states, ${Object.keys(spec.actions).length} actions, ${invariants.length} invariants, ${goals.length} goals`);
+console.log(`PASS ${seen.size} states, ${actions.length} actions, ${invariants.length} invariants, ${goals.length} goals`);

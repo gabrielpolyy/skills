@@ -164,6 +164,42 @@ export const actions={Step:s=>[{n:s.n+1}]};
 export const invariants={Any:()=>true};
 """, "100"), "state limit 100")
 
+    def test_limit_counts_distinct_initial_states(self):
+        source = "export const init=[{}, {}, {n:1}], actions={}, invariants={Ok:()=>true};"
+        self.assert_rejected(self.run_spec(source, "1"), "state limit 1")
+        self.assertIn("PASS 2 states", self.run_spec(source, "2").stdout)
+
+    def test_invalid_states_cannot_merge_with_json_states(self):
+        for states in ("{}, {reserved:undefined}", "[null], Array(1)"):
+            with self.subTest(states=states):
+                self.assert_rejected(self.run_spec(
+                    f"export const init=[{states}], actions={{}}, invariants={{Ok:()=>true}};"
+                ), "not plain JSON")
+
+    def test_predicates_must_return_booleans(self):
+        for kind in ("invariants", "eventually"):
+            with self.subTest(kind=kind):
+                self.assert_rejected(self.run_spec(
+                    f"export const init=[{{}}], actions={{}}, {kind}={{Never:async()=>false}};"
+                ), "boolean")
+
+    def test_import_and_runtime_syntax_errors_keep_the_stack(self):
+        for source in ("import { missing } from 'node:fs';", "JSON.parse('{');"):
+            with self.subTest(source=source):
+                result = self.run_spec(source)
+                self.assert_rejected(result, "SyntaxError")
+                self.assertIn("spec.mjs:1", result.stderr)
+                self.assertIn("    at ", result.stderr)
+
+    def test_malformed_spec_is_not_a_counterexample(self):
+        result = self.run_spec("export const init = ;")
+        self.assert_rejected(result, "node --check")
+        self.assertIn("spec.mjs", result.stderr)
+        for source in ("export const init=[{}], actions={}, invariants={Oops:s=>s.x.n>0};",
+                       "export const init=[{}], actions=new Map(), invariants={Ok:()=>true};"):
+            with self.subTest(source=source):
+                self.assert_rejected(self.run_spec(source), "ERROR")
+
 
 if __name__ == "__main__":
     unittest.main()

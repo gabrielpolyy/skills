@@ -7,7 +7,8 @@ workflow runner.
 [`app-store-release`](app-store-release/SKILL.md) prepares iOS version/build
 bumps, pushes Fastlane metadata, archives and uploads with Xcode, attaches
 the processed build in App Store Connect, and submits the version for review.
-“What's New” defaults to “Improvements and fixes.” It discovers each project's own
+Use generic notes only for simple fixes, security updates, and performance improvements.
+The skill verifies the release setting before submission. It discovers each project's own
 configuration and credentials. Invoke `$app-store-release` in Codex or
 `/app-store-release` in Claude Code.
 
@@ -74,7 +75,7 @@ For custom destinations, repeat `--skills-dir DIR`. Start a new session to
 refresh skill discovery. Invoke `/sol-review`, `/astra-review`,
 `/fable-review`, `/tla` or `/wf` in Claude Code; use `$sol-review`,
 `$astra-review`, `$fable-review` or `$tla` in Codex. Each review skill requires Bash, Git, and its reviewer's
-CLI installed and logged in. On Windows use Git Bash for the review helpers.
+CLI installed and logged in. Astra requires Codex CLI 0.177.3 or later. On Windows use Git Bash for the review helpers.
 
 The repository is the canonical source; both installed paths point to it.
 Edit here (or through either link), then commit and `git push`. On another
@@ -96,7 +97,8 @@ bash astra-review/review.sh --evidence /path/to/audit.txt "Check these conclusio
 To review code and audit conclusions together, use delta mode and include
 both in the scope. `--paths` accepts whitespace-separated pathspecs; for
 filenames containing spaces, omit it and specify exact files in the scope.
-Legacy pre-task snapshots remain accepted via `--baseline`.
+Use `--baseline` only for a full, safe pre-task snapshot. The helper rejects
+`--baseline` with `--paths` because legacy snapshots cannot reliably separate files.
 
 All three reviewers may inspect relevant supporting code across repositories.
 Use repeatable `--context-repo /path/to/related-repo` options to supply reference
@@ -113,8 +115,9 @@ Fable embeds untracked text up to 128 KiB per file and 512 KiB per repository.
 Untracked symlinks include their link target without following it. Binary,
 unreadable, non-regular, or oversized untracked entries receive `OMITTED`
 markers and a final
-`WARNING:` declaring the review incomplete. A binary file in a committed range
-receives the same marker. Embedded deltas over 2 MiB fail
+`WARNING:` declaring the review incomplete. Binary changes in staged patches, unstaged patches,
+and committed ranges receive the same marker in Fable.
+Astra and Sol inspect Git directly. Their wrappers do not mark binary omissions. Embedded deltas over 2 MiB fail
 with an error asking for a narrower scope. `REVIEW_DRY_RUN=1` previews the
 prompt and recipe; `DRY_RUN:` is never a completed review.
 

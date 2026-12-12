@@ -91,7 +91,7 @@ class ReviewTests(unittest.TestCase):
                 self.assertIn("+staged", prompt)
                 self.assertIn("-staged", prompt)
             else:
-                self.assertIn("diff --cached", prompt)
+                self.assertIn("diff --no-ext-diff --no-color --cached", prompt)
                 self.assertIn("(unstaged changes", prompt)
 
     def test_successful_git_conversion_warnings_do_not_pollute_report(self):
@@ -173,6 +173,54 @@ class ReviewTests(unittest.TestCase):
         self.assertIn("WARNING: review incomplete", r.stdout)
         self.assertIn("OMITTED: binary.dat", self.prompt.read_text())
         self.assertNotIn("secretbinary", self.prompt.read_text())
+
+    def test_binary_changes_are_marked_in_both_patches(self):
+        self.commit_base()
+        (self.repo / "a.txt").write_bytes(b"\x00unstaged")
+        (self.repo / "b.png").write_bytes(b"\x00staged")
+        self.git("add", "b.png")
+        r = self.review()
+        self.assertIn("WARNING: review incomplete", r.stdout)
+        for path in ("a.txt", "b.png"):
+            self.assertIn("OMITTED: " + path, self.prompt.read_text())
+
+    def test_codex_lists_untracked_files_despite_local_config(self):
+        self.git("config", "status.showUntrackedFiles", "no")
+        for path in ("first.txt", "second.txt"):
+            (self.repo / path).write_text("new")
+            r = self.review(backend="astra")
+            self.assertEqual(r.stdout, "NO_FINDINGS", r.stderr)
+            self.assertIn("status --short --untracked-files=all", self.prompt.read_text())
+            self.prompt.unlink()
+            if path == "first.txt":
+                self.commit_base()
+
+    @unittest.skipIf(os.name == "nt", "The Git shim needs POSIX executable files")
+    def test_change_during_patch_collection_warns(self):
+        self.commit_base()
+        target = self.repo / "a.txt"
+        target.write_text("first\n")
+        shim = self.folder / "git"
+        shim.write_text('''#!/bin/sh
+"$REAL_GIT" "$@" || exit $?
+case " $* " in
+    *" status --short "*) touch "$MARKER"; exit 0 ;;
+    *" diff --no-ext-diff "*) [ -f "$MARKER" ] || exit 0 ;;
+    *) exit 0 ;;
+esac
+case " $* " in
+    *" --cached "*|*" --numstat "*) ;;
+    *) printf 'second\\n' > "$TARGET" ;;
+esac
+''')
+        shim.chmod(0o755)
+        env = dict(self.env, REAL_GIT=shutil.which("git"), TARGET=str(target),
+                   MARKER=str(self.folder / "collecting"),
+                   PATH=str(self.folder) + os.pathsep + self.env["PATH"])
+        r = self.review(env=env)
+        self.assertEqual(target.read_text(), "second\n")
+        self.assertIn("+first", self.prompt.read_text())
+        self.assertIn("WARNING: a working tree changed", r.stdout)
 
     def test_binary_and_large_untracked_files_are_explicitly_omitted(self):
         self.commit_base()
@@ -275,6 +323,18 @@ class ReviewTests(unittest.TestCase):
         r = self.review("--baseline", baseline.as_posix())
         self.assertEqual(r.stdout, "NO_CHANGES\n", r.stderr)
         self.assertFalse(self.prompt.exists())
+
+    def test_filtered_review_rejects_unfilterable_legacy_baseline(self):
+        self.commit_base()
+        (self.repo / "a.txt").write_text("unrelated\n")
+        baseline = self.folder / "baseline.txt"
+        baseline.write_bytes(self.baseline_material())
+        (self.repo / "b.txt").write_text("task")
+        for backend in ("fable", "astra"):
+            r = self.review("--baseline", str(baseline), "--paths", "b.txt", backend=backend)
+            self.assertEqual(r.returncode, 2)
+            self.assertIn("ERROR: --paths cannot filter", r.stdout)
+            self.assertFalse(self.prompt.exists())
 
 
 if __name__ == "__main__":
