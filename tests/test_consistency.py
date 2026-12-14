@@ -14,8 +14,8 @@ class SkillFileTests(unittest.TestCase):
     def test_release_checks_before_submission_and_staging(self):
         skill = (ROOT / "app-store-release/SKILL.md").read_text(encoding="utf-8")
         self.assertIn("2.3.12", skill)
-        self.assertIn("Set the release type to `MANUAL`", skill)
-        self.assertLess(skill.index("MANUAL"), skill.index("submit_for_review: true"))
+        self.assertIn("Set the release type to `AFTER_APPROVAL`", skill)
+        self.assertLess(skill.index("AFTER_APPROVAL"), skill.index("submit_for_review: true"))
         self.assertIn("--untracked-files=all", skill)
         self.assertNotIn("git add -A", skill)
         self.assertIn("staged renames", skill)
