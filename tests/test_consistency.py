@@ -16,6 +16,8 @@ class SkillFileTests(unittest.TestCase):
         self.assertIn("2.3.12", skill)
         self.assertIn("Set the release type to `AFTER_APPROVAL`", skill)
         self.assertLess(skill.index("AFTER_APPROVAL"), skill.index("submit_for_review: true"))
+        self.assertLess(skill.index("Read its release type"), skill.index("submit_for_review: false"))
+        self.assertIn("For an automatic release, replace a `MANUAL`", skill)
         self.assertIn("--untracked-files=all", skill)
         self.assertNotIn("git add -A", skill)
         self.assertIn("staged renames", skill)
