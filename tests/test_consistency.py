@@ -8,7 +8,14 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 REVIEW_SKILLS = ("sol-review", "astra-review", "fable-review")
-SKILLS = (*REVIEW_SKILLS, "app-store-release", "tla", "wf")
+CONSULT_SKILLS = ("astra-consult", "fable-consult")
+SKILLS = (*REVIEW_SKILLS, *CONSULT_SKILLS, "app-store-release", "tla", "wf")
+
+
+def pinned(skill):
+    wrapper = (ROOT / skill / f"{skill.split('-')[1]}.sh").read_text(encoding="utf-8")
+    return dict(re.findall(r"^export REVIEW_(BACKEND|MODEL|EFFORT)=(\S+)$", wrapper, re.M))
+
 
 class SkillFileTests(unittest.TestCase):
     def test_release_checks_before_submission_and_staging(self):
@@ -74,17 +81,15 @@ assert.equal(result[2].summary, 'c');
         for skill in SKILLS:
             text = (ROOT / skill / "SKILL.md").read_text(encoding="utf-8")
             self.assertTrue(text.startswith(f"---\nname: {skill}\ndescription: "))
-            if skill in REVIEW_SKILLS:
+            if skill in (*REVIEW_SKILLS, *CONSULT_SKILLS):
                 self.assertIn(f"/{skill}", text.split("---", 2)[1])
 
-    def test_review_skills_differ_only_in_reviewer_lines(self):
+    def assert_differ_only_in_model_lines(self, skills):
         def read(skill):
-            wrapper = (ROOT / skill / "review.sh").read_text(encoding="utf-8")
-            pins = dict(re.findall(r"^export REVIEW_(BACKEND|MODEL|EFFORT)=(\S+)$", wrapper, re.M))
-            return pins, (ROOT / skill / "SKILL.md").read_text(encoding="utf-8").splitlines()
+            return pinned(skill), (ROOT / skill / "SKILL.md").read_text(encoding="utf-8").splitlines()
 
-        reference = read(REVIEW_SKILLS[0])[1]
-        for skill in REVIEW_SKILLS:
+        reference = read(skills[0])[1]
+        for skill in skills:
             pins, lines = read(skill)
             self.assertIn(f"**{pins['MODEL']} at {pins['EFFORT']}**", "\n".join(lines))
             own = (skill, skill.split("-")[0].capitalize(), pins["MODEL"], pins["BACKEND"])
@@ -93,6 +98,18 @@ assert.equal(result[2].summary, 'c');
                 if line != expected:
                     self.assertTrue(any(token in line for token in own),
                                     f"{skill}/SKILL.md:{number} drifted: {line}")
+
+    def test_review_skills_differ_only_in_reviewer_lines(self):
+        self.assert_differ_only_in_model_lines(REVIEW_SKILLS)
+
+    def test_consult_skills_differ_only_in_consultant_lines(self):
+        self.assert_differ_only_in_model_lines(CONSULT_SKILLS)
+
+    def test_consult_pins_the_same_model_as_the_review_of_that_name(self):
+        for skill in CONSULT_SKILLS:
+            consult, review = pinned(skill), pinned(skill.replace("consult", "review"))
+            self.assertEqual((consult["BACKEND"], consult["MODEL"]), (review["BACKEND"], review["MODEL"]))
+            self.assertEqual(consult["EFFORT"], "xhigh")
 
     def test_relative_links_resolve(self):
         for path in [ROOT / skill / "SKILL.md" for skill in SKILLS] + [ROOT / "README.md"]:

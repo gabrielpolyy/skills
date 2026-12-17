@@ -1,8 +1,8 @@
 # useful-skills
 
 Reusable skills for Codex and Claude Code: App Store releases, three
-independent reviewers, a TLA+-style flow model checker and a parallel-agent
-workflow runner.
+independent reviewers, two independent consultants, a TLA+-style flow model
+checker and a parallel-agent workflow runner.
 
 [`app-store-release`](app-store-release/SKILL.md) prepares iOS version/build
 bumps, pushes Fastlane metadata, archives and uploads with Xcode, attaches
@@ -56,6 +56,29 @@ create a task baseline after its edits have begun. Use `--audit` for whole-repos
 Evidence review can check supplied claims even with no code changes. Reviewers
 read existing test results; the caller runs tests and experiments.
 
+## Consultations
+
+For a second opinion on a plan, strategy or design, invoke a consultant
+before the work starts.
+
+| Skill | Consultant | Default effort |
+|---|---|---|
+| [`astra-consult`](astra-consult/SKILL.md) | `gpt-6.3-astra` via Codex | xhigh |
+| [`fable-consult`](fable-consult/SKILL.md) | `fable` via Claude Code | xhigh |
+
+The calling session writes a brief: goal, constraints, facts with sources,
+plan, rejected options and questions. The consultant reads the brief and the
+repository in a fresh read-only session. It reports a verdict, wrong
+assumptions, likely failure causes, alternatives and missing steps. The
+calling session checks each point against the source, revises the plan and
+shows the changes. The user decides; the skill starts no work.
+
+One round is the default. There is no loop until clean, because a plan has no
+clean state. With `--blind` the brief holds no plan and the consultant writes
+its own, which reduces anchoring on the first plan. In a Fable session,
+`fable-consult` gives a fresh context but the same model; `astra-consult`
+gives a different model.
+
 ## Install or update
 
 Keep this repository together and run:
@@ -73,8 +96,8 @@ symlinks on macOS/Linux and directory junctions on Windows. Rerun after
 
 For custom destinations, repeat `--skills-dir DIR`. Start a new session to
 refresh skill discovery. Invoke `/sol-review`, `/astra-review`,
-`/fable-review`, `/tla` or `/wf` in Claude Code; use `$sol-review`,
-`$astra-review`, `$fable-review` or `$tla` in Codex. Each review skill requires Bash, Git, and its reviewer's
+`/fable-review`, `/astra-consult`, `/fable-consult`, `/tla` or `/wf` in Claude Code; use `$sol-review`,
+`$astra-review`, `$fable-review`, `$astra-consult`, `$fable-consult` or `$tla` in Codex. Each review or consult skill requires Bash, Git, and its model's
 CLI installed and logged in. Astra requires Codex CLI 0.177.3 or later. On Windows use Git Bash for the review helpers.
 
 The repository is the canonical source; both installed paths point to it.
@@ -91,7 +114,14 @@ bash astra-review/review.sh --paths "src/app.ts tests/app.test.ts" "Scope and te
 bash fable-review/review.sh --effort high --range BASE..HEAD "Committed task scope" /path/to/repo
 bash fable-review/review.sh --audit "Review current skills against their documented contracts" /path/to/repo
 bash astra-review/review.sh --evidence /path/to/audit.txt "Check these conclusions" /path/to/repo
+bash astra-consult/consult.sh /path/to/brief.txt /path/to/repo
+bash fable-consult/consult.sh --blind --effort high /path/to/brief.txt /path/to/repo
 ```
+
+`consult.sh` takes a brief file in place of a scope. It gathers no delta and
+prints the consultant's report. It accepts `--blind`, `--effort` and
+`--context-repo`, and rejects the review modes. It needs a Git repository;
+for a plan with no repository, pass a new empty one.
 
 `--evidence` reviews supplied claims and evidence without requiring a diff.
 To review code and audit conclusions together, use delta mode and include
